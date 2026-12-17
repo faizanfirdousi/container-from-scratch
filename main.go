@@ -9,12 +9,20 @@ import (
 	"syscall"
 )
 
-// rootfsPath is the path to your extracted Linux root filesystem.
-// Download one with:
+// defaultRootfs is used when the ROOTFS environment variable is not set.
+// Create one with:
 //
 //	docker export $(docker create alpine) -o alpine.tar
-//	mkdir -p /home/faizan/alpine-rootfs && tar -xf alpine.tar -C /home/faizan/alpine-rootfs
-const rootfsPath = "/home/faizan/alpine-rootfs"
+//	sudo mkdir -p /var/lib/cfs/alpine && sudo tar -xf alpine.tar -C /var/lib/cfs/alpine
+const defaultRootfs = "/var/lib/cfs/alpine"
+
+// rootfsPath returns the root filesystem to chroot into ($ROOTFS or the default).
+func rootfsPath() string {
+	if p := os.Getenv("ROOTFS"); p != "" {
+		return p
+	}
+	return defaultRootfs
+}
 
 // cgroupName is the name of the child cgroup we create for the container.
 const cgroupName = "container-cfs"
@@ -74,8 +82,13 @@ func child() {
 	// Set hostname inside the UTS namespace
 	must(syscall.Sethostname([]byte("container")))
 
-	// Pivot into our rootfs — this gives us filesystem isolation
-	must(syscall.Chroot(rootfsPath))
+	// Set up cgroup v2 resource limits. This MUST happen before chroot:
+	// after chroot, /sys/fs/cgroup would resolve inside the rootfs, where
+	// cgroupfs isn't mounted, and the limits would silently never apply.
+	cg()
+
+	// chroot into our rootfs — this gives us filesystem isolation
+	must(syscall.Chroot(rootfsPath()))
 	must(os.Chdir("/"))
 
 	// Mount /proc so tools like `ps` work inside the container.
@@ -85,9 +98,6 @@ func child() {
 	// Mount a tmpfs at /tmp for scratch space
 	must(os.MkdirAll("tmp", 0755))
 	must(syscall.Mount("tmpfs", "tmp", "tmpfs", 0, ""))
-
-	// Set up cgroup v2 resource limits
-	cg()
 
 	// Run the command. We don't use must() here because the user might
 	// exit the shell with Ctrl+C or a non-zero exit code, and that's fine.
